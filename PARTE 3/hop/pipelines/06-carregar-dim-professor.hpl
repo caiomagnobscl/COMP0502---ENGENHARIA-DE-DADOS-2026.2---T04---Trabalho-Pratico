@@ -1,0 +1,242 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>06-carregar-dim-professor</name>
+    <name_sync_with_filename>Y</name_sync_with_filename>
+    <description>Professores da universidade (matrícula) e da UFS (nome).</description>
+    <extended_description/>
+    <pipeline_version/>
+    <pipeline_type>Normal</pipeline_type>
+    <pipeline_status>0</pipeline_status>
+    <parameters>
+    </parameters>
+    <capture_transform_performance>N</capture_transform_performance>
+    <transform_performance_capturing_delay>1000</transform_performance_capturing_delay>
+    <transform_performance_capturing_size_limit>100</transform_performance_capturing_size_limit>
+    <created_user>-</created_user>
+    <created_date>2026/11/25 10:00:00.000</created_date>
+    <modified_user>-</modified_user>
+    <modified_date>2026/11/25 10:00:00.000</modified_date>
+  </info>
+  <notepads>
+    <notepad>
+      <backgroundcolorblue>251</backgroundcolorblue>
+      <backgroundcolorgreen>232</backgroundcolorgreen>
+      <backgroundcolorred>201</backgroundcolorred>
+      <bordercolorblue>90</bordercolorblue>
+      <bordercolorgreen>58</bordercolorgreen>
+      <bordercolorred>14</bordercolorred>
+      <fontbold>N</fontbold>
+      <fontcolorblue>90</fontcolorblue>
+      <fontcolorgreen>58</fontcolorgreen>
+      <fontcolorred>14</fontcolorred>
+      <fontitalic>N</fontitalic>
+      <fontname>Noto Sans</fontname>
+      <fontsize>10</fontsize>
+      <height>60</height>
+      <xloc>96</xloc>
+      <yloc>16</yloc>
+      <note>Professores da universidade (matrícula) e da UFS (nome).
+O SQL do Table input faz as conversões, a integração das fontes
+e gera as chaves substitutas. O Table output grava no esquema estrela.</note>
+      <width>520</width>
+    </notepad>
+  </notepads>
+  <order>
+    <hop>
+      <from>transformar e integrar (SQL)</from>
+      <to>gravar public.dim_professor</to>
+      <enabled>Y</enabled>
+    </hop>
+  </order>
+  <transform>
+    <name>transformar e integrar (SQL)</name>
+    <type>TableInput</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning>
+      <method>none</method>
+      <schema_name/>
+    </partitioning>
+    <connection>dw</connection>
+    <sql>-- Pipeline 06-carregar-dim-professor: SQL do transform "Table input".
+-- (Cópia para leitura e testes. O pipeline tem este mesmo SQL.)
+--
+-- Professores de duas origens (não há um identificador comum entre elas):
+--   UNIVERSIDADE: chave = matrícula. Professores do PostgreSQL e do MongoDB,
+--                 o nome vem do usuário (cpf). Cada atributo vem do PostgreSQL;
+--                 se ele estiver vazio (ou a linha não existir lá), do MongoDB.
+--   UFS:          chave = nome (em maiúsculas, sem espaços repetidos). Docentes
+--                 do CSV e também os nomes que aparecem no campo "docentes" das
+--                 turmas (professores que já saíram não estão no CSV de docentes).
+-- Os valores da UFS são convertidos para o domínio do esquema da universidade
+-- (ex.: DEDICAÇÃO EXCLUSIVA -&gt; DE, DOUTORADO -&gt; Doutorado).
+WITH
+pg_usuario AS (
+  SELECT ltrim(trim(cpf), '0') AS cpf, NULLIF(trim(nome), '') AS nome
+  FROM staging.pg_usuario
+),
+mongo_usuario AS (
+  SELECT ltrim(trim(j -&gt;&gt; '_id'), '0') AS cpf, NULLIF(trim(j -&gt;&gt; 'nome'), '') AS nome
+  FROM (SELECT json::jsonb AS j FROM staging.mongo_usuarios) d
+),
+usuario AS (
+  SELECT COALESCE(p.cpf, m.cpf) AS cpf, COALESCE(p.nome, m.nome) AS nome
+  FROM pg_usuario p FULL JOIN mongo_usuario m ON m.cpf = p.cpf
+),
+pg_professor AS (
+  SELECT upper(trim(mat_professor)) AS mat, ltrim(trim(cpf), '0') AS cpf,
+         NULLIF(upper(trim(departamento)), '') AS departamento,
+         NULLIF(trim(formacao), '') AS formacao,
+         NULLIF(trim(tipo_jornada_trabalho), '') AS jornada
+  FROM staging.pg_professor
+),
+mongo_professor AS (
+  SELECT upper(trim(j -&gt;&gt; '_id')) AS mat, ltrim(trim(j -&gt;&gt; 'cpf'), '0') AS cpf,
+         NULLIF(upper(trim(j -&gt;&gt; 'departamento')), '') AS departamento,
+         NULLIF(trim(j -&gt;&gt; 'formacao'), '') AS formacao,
+         NULLIF(trim(j -&gt;&gt; 'tipo_jornada_trabalho'), '') AS jornada
+  FROM (SELECT json::jsonb AS j FROM staging.mongo_professores) d
+),
+professor AS (
+  SELECT COALESCE(p.mat, m.mat) AS mat,
+         COALESCE(NULLIF(p.cpf, ''), NULLIF(m.cpf, '')) AS cpf,
+         COALESCE(p.departamento, m.departamento) AS departamento,
+         COALESCE(p.formacao, m.formacao) AS formacao,
+         COALESCE(p.jornada, m.jornada) AS jornada
+  FROM pg_professor p FULL JOIN mongo_professor m ON m.mat = p.mat
+),
+nome_departamento AS (
+  -- nome do departamento pela sigla: primeiro o da UFS, depois o da universidade
+  SELECT DISTINCT ON (codigo) codigo, nome
+  FROM (
+    SELECT upper(trim(sigla)) AS codigo, upper(trim(nome)) AS nome, 1 AS prioridade
+    FROM staging.ufs_unidades
+    WHERE NULLIF(trim(sigla), '') IS NOT NULL AND NULLIF(trim(nome), '') IS NOT NULL
+    UNION ALL
+    SELECT upper(trim(cod_depto)), upper(trim(nome)), 2 FROM staging.pg_departamento
+    UNION ALL
+    SELECT upper(trim(j -&gt;&gt; '_id')), upper(trim(j -&gt;&gt; 'nome')), 3
+    FROM (SELECT json::jsonb AS j FROM staging.mongo_departamentos) d
+  ) x
+  WHERE nome IS NOT NULL
+  ORDER BY codigo, prioridade
+),
+universidade AS (
+  SELECT 'UNIVERSIDADE' AS origem, p.mat AS chave_origem,
+         COALESCE(u.nome, 'SEM NOME (' || p.mat || ')') AS nome,
+         p.jornada AS tipo_jornada, p.formacao,
+         COALESCE(d.nome, p.departamento) AS departamento_lotacao
+  FROM professor p
+  LEFT JOIN usuario u ON u.cpf = p.cpf
+  LEFT JOIN nome_departamento d ON d.codigo = p.departamento
+  WHERE p.mat IS NOT NULL
+),
+docente AS (
+  -- um docente por nome; se o nome se repetir, fica o ativo permanente
+  SELECT DISTINCT ON (nome)
+         nome, tipo_jornada_trabalho, formacao, lotacao
+  FROM (SELECT upper(regexp_replace(trim(nome), '\s+', ' ', 'g')) AS nome,
+               upper(trim(tipo_jornada_trabalho)) AS tipo_jornada_trabalho,
+               upper(trim(formacao)) AS formacao,
+               NULLIF(upper(trim(lotacao)), '') AS lotacao,
+               vinculo, siape
+        FROM staging.ufs_docentes) x
+  WHERE NULLIF(nome, '') IS NOT NULL
+  ORDER BY nome, (trim(vinculo) = 'Ativo Permanente') DESC, siape
+),
+nomes_nas_turmas AS (
+  SELECT DISTINCT upper(regexp_replace(trim(n), '\s+', ' ', 'g')) AS nome
+  FROM staging.ufs_turmas t,
+       LATERAL regexp_split_to_table(COALESCE(t.docentes, ''), ',') AS n
+  WHERE NULLIF(trim(n), '') IS NOT NULL
+),
+ufs AS (
+  SELECT 'UFS' AS origem, n.nome AS chave_origem, n.nome,
+         CASE d.tipo_jornada_trabalho
+              WHEN 'DEDICAÇÃO EXCLUSIVA' THEN 'DE'
+              WHEN '40 HORAS SEMANAIS'   THEN '40h'
+              WHEN '20 HORAS SEMANAIS'   THEN '20h'
+              ELSE NULLIF(d.tipo_jornada_trabalho, '') END AS tipo_jornada,
+         CASE d.formacao
+              WHEN 'DOUTORADO'      THEN 'Doutorado'
+              WHEN 'MESTRADO'       THEN 'Mestrado'
+              WHEN 'ESPECIALIZAÇÃO' THEN 'Especialização'
+              WHEN 'GRADUAÇÃO'      THEN 'Graduação'
+              WHEN 'SEM TITULAÇÃO'  THEN 'Sem titulação'
+              ELSE initcap(NULLIF(d.formacao, '')) END AS formacao,
+         d.lotacao AS departamento_lotacao
+  FROM (SELECT nome FROM docente UNION SELECT nome FROM nomes_nas_turmas) n
+  LEFT JOIN docente d ON d.nome = n.nome
+),
+todos AS (
+  SELECT * FROM universidade
+  UNION ALL
+  SELECT * FROM ufs
+)
+SELECT 0 AS sk_professor, 'NÃO INFORMADO' AS origem, 'NÃO INFORMADO' AS chave_origem,
+       'NÃO INFORMADO' AS nome, NULL::varchar AS tipo_jornada, NULL::varchar AS formacao,
+       NULL::varchar AS departamento_lotacao
+UNION ALL
+SELECT (ROW_NUMBER() OVER (ORDER BY (origem = 'UFS'), chave_origem))::int,
+       origem, chave_origem, nome, tipo_jornada, formacao, departamento_lotacao
+FROM todos
+</sql>
+    <limit>0</limit>
+    <lookup/>
+    <execute_each_row>N</execute_each_row>
+    <variables_active>N</variables_active>
+    <attributes/>
+    <GUI>
+      <xloc>128</xloc>
+      <yloc>160</yloc>
+    </GUI>
+  </transform>
+  <transform>
+    <name>gravar public.dim_professor</name>
+    <type>TableOutput</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning>
+      <method>none</method>
+      <schema_name/>
+    </partitioning>
+    <always_drop_and_recreate>N</always_drop_and_recreate>
+    <auto_update_table_structure>N</auto_update_table_structure>
+    <add_columns>N</add_columns>
+    <drop_columns>N</drop_columns>
+    <change_column_types>N</change_column_types>
+    <commit>1000</commit>
+    <connection>dw</connection>
+    <fields>
+    </fields>
+    <ignore_errors>N</ignore_errors>
+    <only_when_have_rows>N</only_when_have_rows>
+    <partitioning_daily>N</partitioning_daily>
+    <partitioning_enabled>N</partitioning_enabled>
+    <partitioning_field/>
+    <partitioning_monthly>Y</partitioning_monthly>
+    <return_field/>
+    <return_keys>N</return_keys>
+    <schema>public</schema>
+    <specify_fields>N</specify_fields>
+    <table>dim_professor</table>
+    <tablename_field/>
+    <tablename_in_field>N</tablename_in_field>
+    <tablename_in_table>Y</tablename_in_table>
+    <truncate>N</truncate>
+    <use_batch>Y</use_batch>
+    <attributes/>
+    <GUI>
+      <xloc>480</xloc>
+      <yloc>160</yloc>
+    </GUI>
+  </transform>
+  <transform_error_handling>
+  </transform_error_handling>
+  <attributes/>
+</pipeline>

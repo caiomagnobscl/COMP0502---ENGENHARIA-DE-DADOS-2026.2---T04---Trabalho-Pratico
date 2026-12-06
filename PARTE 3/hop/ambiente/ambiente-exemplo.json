@@ -1,0 +1,64 @@
+{
+  "variables": [
+    {
+      "name": "PG_HOST",
+      "value": "seu-endpoint.xxxxxxxxxxxx.us-east-1.rds.amazonaws.com",
+      "description": "Endpoint do RDS (PostgreSQL)"
+    },
+    {
+      "name": "PG_PORT",
+      "value": "5432",
+      "description": "Porta do PostgreSQL"
+    },
+    {
+      "name": "PG_DB_FONTE",
+      "value": "postgres",
+      "description": "Banco da Parte 1 (esquema universidade)"
+    },
+    {
+      "name": "PG_DB_DW",
+      "value": "dw",
+      "description": "Banco do esquema estrela"
+    },
+    {
+      "name": "ETL_USER",
+      "value": "etl",
+      "description": "Usuário das rotinas de integração (PostgreSQL)"
+    },
+    {
+      "name": "ETL_PASSWORD",
+      "value": "senha-do-etl",
+      "description": "Senha do usuário etl (01-usuario-etl.sql)"
+    },
+    {
+      "name": "MONGO_HOST",
+      "value": "IP-publico-da-EC2",
+      "description": "IP público da EC2 do MongoDB. MUDA quando o lab da AWS reinicia!"
+    },
+    {
+      "name": "MONGO_PORT",
+      "value": "27017",
+      "description": "Porta do MongoDB"
+    },
+    {
+      "name": "MONGO_DB",
+      "value": "universidade",
+      "description": "Banco da Parte 2"
+    },
+    {
+      "name": "MONGO_AUTH_DB",
+      "value": "admin",
+      "description": "Banco onde o usuário do MongoDB foi criado"
+    },
+    {
+      "name": "MONGO_USER",
+      "value": "etl",
+      "description": "Usuário do MongoDB (só leitura)"
+    },
+    {
+      "name": "MONGO_PASSWORD",
+      "value": "senha-do-etl",
+      "description": "Senha do usuário do MongoDB"
+    }
+  ]
+}

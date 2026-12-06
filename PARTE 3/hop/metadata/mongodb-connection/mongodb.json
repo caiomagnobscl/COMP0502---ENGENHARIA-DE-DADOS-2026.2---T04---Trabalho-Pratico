@@ -1,0 +1,21 @@
+{
+  "authenticationDatabaseName": "${MONGO_AUTH_DB}",
+  "journaled": true,
+  "appName": "",
+  "dbName": "${MONGO_DB}",
+  "authenticationUser": "${MONGO_USER}",
+  "connectTimeoutMs": "",
+  "writeConcern": "",
+  "authenticationPassword": "${MONGO_PASSWORD}",
+  "connectionType": "STANDARD",
+  "usingAllReplicaSetMembers": false,
+  "usingSslSocketFactory": false,
+  "replicationTimeoutMs": "",
+  "hostname": "${MONGO_HOST}",
+  "port": "${MONGO_PORT}",
+  "name": "mongodb",
+  "readPreference": "PRIMARY",
+  "socketTimeoutMs": "",
+  "readPrefTagSets": "",
+  "authenticationMechanism": "SCRAM_SHA_256"
+}

@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>04-carregar-dim-departamento</name>
+    <name_sync_with_filename>Y</name_sync_with_filename>
+    <description>Integra os departamentos da UFS e da universidade (chave: sigla).</description>
+    <extended_description/>
+    <pipeline_version/>
+    <pipeline_type>Normal</pipeline_type>
+    <pipeline_status>0</pipeline_status>
+    <parameters>
+    </parameters>
+    <capture_transform_performance>N</capture_transform_performance>
+    <transform_performance_capturing_delay>1000</transform_performance_capturing_delay>
+    <transform_performance_capturing_size_limit>100</transform_performance_capturing_size_limit>
+    <created_user>-</created_user>
+    <created_date>2026/11/25 10:00:00.000</created_date>
+    <modified_user>-</modified_user>
+    <modified_date>2026/11/25 10:00:00.000</modified_date>
+  </info>
+  <notepads>
+    <notepad>
+      <backgroundcolorblue>251</backgroundcolorblue>
+      <backgroundcolorgreen>232</backgroundcolorgreen>
+      <backgroundcolorred>201</backgroundcolorred>
+      <bordercolorblue>90</bordercolorblue>
+      <bordercolorgreen>58</bordercolorgreen>
+      <bordercolorred>14</bordercolorred>
+      <fontbold>N</fontbold>
+      <fontcolorblue>90</fontcolorblue>
+      <fontcolorgreen>58</fontcolorgreen>
+      <fontcolorred>14</fontcolorred>
+      <fontitalic>N</fontitalic>
+      <fontname>Noto Sans</fontname>
+      <fontsize>10</fontsize>
+      <height>60</height>
+      <xloc>96</xloc>
+      <yloc>16</yloc>
+      <note>Integra os departamentos da UFS e da universidade (chave: sigla).
+O SQL do Table input faz as conversões, a integração das fontes
+e gera as chaves substitutas. O Table output grava no esquema estrela.</note>
+      <width>520</width>
+    </notepad>
+  </notepads>
+  <order>
+    <hop>
+      <from>transformar e integrar (SQL)</from>
+      <to>gravar public.dim_departamento</to>
+      <enabled>Y</enabled>
+    </hop>
+  </order>
+  <transform>
+    <name>transformar e integrar (SQL)</name>
+    <type>TableInput</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning>
+      <method>none</method>
+      <schema_name/>
+    </partitioning>
+    <connection>dw</connection>
+    <sql>-- Pipeline 04-carregar-dim-departamento: SQL do transform "Table input".
+-- (Cópia para leitura e testes. O pipeline tem este mesmo SQL.)
+--
+-- Departamentos de três lugares, sem repetição (a chave é a sigla):
+--   1. Unidades Acadêmicas da UFS (CSV): vale o nome da UFS;
+--   2. departamentos da universidade (PostgreSQL + MongoDB) que não estão na UFS;
+--   3. siglas usadas nos Componentes Curriculares que não aparecem em Unidades
+--      (nem como sigla, nem como sigla acadêmica, nem como nome da unidade).
+-- Para a universidade: cada atributo vem do PostgreSQL; se ele estiver vazio
+-- (ou a linha não existir lá), vem do MongoDB.
+WITH
+ufs AS (
+  -- uma linha por sigla; se a sigla se repetir, fica a do tipo Departamento
+  SELECT DISTINCT ON (upper(trim(sigla)))
+         upper(trim(sigla)) AS codigo,
+         upper(trim(nome))  AS nome
+  FROM staging.ufs_unidades
+  WHERE NULLIF(trim(sigla), '') IS NOT NULL AND NULLIF(trim(nome), '') IS NOT NULL
+  ORDER BY upper(trim(sigla)), (trim(tipo_academica) = 'Departamento') DESC,
+           length(id_unidade), id_unidade
+),
+sigla_academica AS (
+  -- os componentes às vezes usam a sigla acadêmica (ex.: COMP) em vez da sigla (DCOMP)...
+  SELECT DISTINCT ON (upper(trim(sigla_academica)))
+         upper(trim(sigla_academica)) AS sigla_academica,
+         upper(trim(sigla))           AS codigo
+  FROM staging.ufs_unidades
+  WHERE NULLIF(trim(sigla_academica), '') IS NOT NULL AND NULLIF(trim(sigla), '') IS NOT NULL
+  ORDER BY upper(trim(sigla_academica)), (trim(tipo_academica) = 'Departamento') DESC,
+           length(id_unidade), id_unidade
+),
+nome_unidade AS (
+  -- ... ou o nome da unidade (só nomes que pertencem a uma única sigla)
+  SELECT upper(trim(nome)) AS nome, min(upper(trim(sigla))) AS codigo
+  FROM staging.ufs_unidades
+  WHERE NULLIF(trim(sigla), '') IS NOT NULL AND NULLIF(trim(nome), '') IS NOT NULL
+  GROUP BY upper(trim(nome))
+  HAVING count(DISTINCT upper(trim(sigla))) = 1
+),
+pg AS (
+  SELECT upper(trim(cod_depto)) AS codigo, NULLIF(trim(nome), '') AS nome
+  FROM staging.pg_departamento
+),
+mongo AS (
+  SELECT upper(trim(j -&gt;&gt; '_id')) AS codigo, NULLIF(trim(j -&gt;&gt; 'nome'), '') AS nome
+  FROM (SELECT json::jsonb AS j FROM staging.mongo_departamentos) d
+),
+universidade AS (
+  SELECT COALESCE(pg.codigo, mongo.codigo) AS codigo,
+         upper(COALESCE(pg.nome, mongo.nome)) AS nome
+  FROM pg FULL JOIN mongo ON mongo.codigo = pg.codigo
+),
+dos_componentes AS (
+  -- siglas dos componentes de graduação que não estão em Unidades
+  SELECT DISTINCT upper(trim(c.departamento)) AS codigo
+  FROM staging.ufs_componentes c
+  WHERE trim(c.nivel) = 'G' AND NULLIF(trim(c.departamento), '') IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM ufs WHERE ufs.codigo = upper(trim(c.departamento)))
+    AND NOT EXISTS (SELECT 1 FROM sigla_academica s
+                    WHERE s.sigla_academica = upper(trim(c.departamento)))
+    AND NOT EXISTS (SELECT 1 FROM nome_unidade n WHERE n.nome = upper(trim(c.departamento)))
+),
+todos AS (
+  SELECT ufs.codigo, ufs.nome,
+         CASE WHEN u.codigo IS NULL THEN 'UFS' ELSE 'UFS+UNIVERSIDADE' END AS origem
+  FROM ufs LEFT JOIN universidade u ON u.codigo = ufs.codigo
+  UNION ALL
+  SELECT u.codigo, COALESCE(u.nome, u.codigo), 'UNIVERSIDADE'
+  FROM universidade u
+  WHERE u.codigo IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM ufs WHERE ufs.codigo = u.codigo)
+  UNION ALL
+  SELECT left(c.codigo, 100), c.codigo, 'COMPONENTES'
+  FROM dos_componentes c
+  WHERE NOT EXISTS (SELECT 1 FROM universidade u WHERE u.codigo = c.codigo)
+)
+SELECT 0 AS sk_departamento, 'N/I' AS codigo, 'NÃO INFORMADO' AS nome,
+       'NÃO INFORMADO' AS origem
+UNION ALL
+SELECT (ROW_NUMBER() OVER (ORDER BY codigo))::int, codigo, nome, origem
+FROM todos
+</sql>
+    <limit>0</limit>
+    <lookup/>
+    <execute_each_row>N</execute_each_row>
+    <variables_active>N</variables_active>
+    <attributes/>
+    <GUI>
+      <xloc>128</xloc>
+      <yloc>160</yloc>
+    </GUI>
+  </transform>
+  <transform>
+    <name>gravar public.dim_departamento</name>
+    <type>TableOutput</type>
+    <description/>
+    <distribute>Y</distribute>
+    <custom_distribution/>
+    <copies>1</copies>
+    <partitioning>
+      <method>none</method>
+      <schema_name/>
+    </partitioning>
+    <always_drop_and_recreate>N</always_drop_and_recreate>
+    <auto_update_table_structure>N</auto_update_table_structure>
+    <add_columns>N</add_columns>
+    <drop_columns>N</drop_columns>
+    <change_column_types>N</change_column_types>
+    <commit>1000</commit>
+    <connection>dw</connection>
+    <fields>
+    </fields>
+    <ignore_errors>N</ignore_errors>
+    <only_when_have_rows>N</only_when_have_rows>
+    <partitioning_daily>N</partitioning_daily>
+    <partitioning_enabled>N</partitioning_enabled>
+    <partitioning_field/>
+    <partitioning_monthly>Y</partitioning_monthly>
+    <return_field/>
+    <return_keys>N</return_keys>
+    <schema>public</schema>
+    <specify_fields>N</specify_fields>
+    <table>dim_departamento</table>
+    <tablename_field/>
+    <tablename_in_field>N</tablename_in_field>
+    <tablename_in_table>Y</tablename_in_table>
+    <truncate>N</truncate>
+    <use_batch>Y</use_batch>
+    <attributes/>
+    <GUI>
+      <xloc>480</xloc>
+      <yloc>160</yloc>
+    </GUI>
+  </transform>
+  <transform_error_handling>
+  </transform_error_handling>
+  <attributes/>
+</pipeline>
